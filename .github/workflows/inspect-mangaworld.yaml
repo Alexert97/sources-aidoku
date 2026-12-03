@@ -1,0 +1,78 @@
+name: Inspect MangaWorld metadata
+on:
+  push:
+    branches: [personal-mangaworld-v11]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect public catalog metadata
+        run: |
+          python3 - <<'PY'
+          import urllib.request, urllib.error, time, re
+          from html.parser import HTMLParser
+          class Scan(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.stack = []
+                  self.cards = []
+                  self.forms = []
+                  self.scripts = []
+                  self.card = None
+                  self.depth = 0
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  classes = a.get("class", "").split()
+                  if self.card is None and (("archive-card" in classes) or (tag == "article" and "card" in classes)):
+                      self.card = []
+                      self.depth = 0
+                  if self.card is not None:
+                      if len(self.card) < 70:
+                          self.card.append((tag, {k:v for k,v in a.items() if k in ("class","href","title","datetime","id") or k.startswith("data-")}))
+                      if tag not in ("area","base","br","col","embed","hr","img","input","link","meta","param","source","track","wbr"):
+                          self.depth += 1
+                  if tag in ("input","select","form"):
+                      self.forms.append((tag,{k:v for k,v in a.items() if k in ("name","type","action","method","id","min","max")}))
+                  if tag == "script" and a.get("src"):
+                      self.scripts.append(a["src"])
+              def handle_endtag(self, tag):
+                  if self.card is not None:
+                      self.depth -= 1
+                      if self.depth <= 0:
+                          self.cards.append(self.card)
+                          self.card = None
+              def handle_data(self, data):
+                  if self.card is not None and data.strip() and len(self.card) < 70:
+                      self.card.append(("text",data.strip()[:160]))
+          urls = ["https://www.mangaworld.me/", "https://www.mangaworld.me/archive?page=1"]
+          failed = False
+          for url in urls:
+              for attempt in range(3):
+                  try:
+                      start = time.monotonic()
+                      req = urllib.request.Request(url, headers={"User-Agent":"Mozilla/5.0"})
+                      with urllib.request.urlopen(req, timeout=25) as response:
+                          body = response.read().decode("utf-8","replace")
+                          print("RESPONSE",response.status,response.url,len(body),"bytes",round(time.monotonic()-start,2),"seconds")
+                      scan=Scan()
+                      scan.feed(body)
+                      print("CARD COUNT",len(scan.cards))
+                      for card in scan.cards[:3]:
+                          print("CARD",repr(card))
+                      print("FORMS",repr(scan.forms[:60]))
+                      print("SCRIPT SOURCES",repr(scan.scripts[:30]))
+                      if not scan.cards:
+                          raise RuntimeError("No matching cards in response")
+                      break
+                  except (OSError, RuntimeError) as exc:
+                      print("ATTEMPT",attempt+1,url,str(exc),flush=True)
+                      if attempt==2:
+                          failed=True
+                      else:
+                          time.sleep(15*(attempt+1))
+          if failed:
+              raise SystemExit("Catalog inspection incomplete")
+          PY
